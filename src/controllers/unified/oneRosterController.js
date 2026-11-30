@@ -311,10 +311,10 @@ async function doOneRosterEndpointOne(req, res, endpoint, config, extraWhere = n
 /**
  * Get OneRoster response wrapper name for single records
  */
-function getWrapper(word) {
+export function getWrapper(word) {
     if (word=='academicsessions') return 'academicSession';
     if (word=='classes') return 'class';
-    //if (word=='demographics') return 'demographics'; // this one is still plural for some reason
+    if (word=='demographics') return 'demographics'; // OneRoster 1.2 keeps the plural for a single record
     if (word=='gradingPeriod') return 'academicSession';
     if (word=='term') return 'academicSession';
     if (word=='school') return 'org';
