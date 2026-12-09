@@ -1013,3 +1013,40 @@ from the 8.1.0 manifests are byte-identical to the committed ones.
 With this re-test, `stack/dms/README.md` names 8.1.0, its renamed compose files and the DS 6.1 seed
 behaviour, and `.github/workflows/dms-e2e.yml` defaults to `v8.1.0` and image tag `8.1.0` (both
 published). The workflow still hasn't run.
+
+## Update to upstream `175756a` (2026-12-09)
+
+The branch was rebased from `c0b9bb0` onto upstream `main` at `175756a`, 18 commits later. The six
+commits replayed without conflicts. Files that both sides changed and that merged on their own were
+checked by hand: `CLAUDE.md`, `.gitignore`, `oneRosterController.js` (#181's demographics wrapper
+plus the branch's `req.odsConnectionVersion` argument), `docs/local-development-guide.md`,
+`stack/README.md` and `tests/compare-api.js`.
+
+| Change | Where | What |
+| --- | --- | --- |
+| Staff role per school (#167) | `standard/{5.2.0,6.1.0}/artifacts/dms-{pgsql,mssql}/core/users.sql` | #167's rule in the four DMS files: a staff row's `role` and `metadata.staffClassification` come from that school's own assignment (school, then LEA, then teacher if the staff member teaches a section there); each `roles` entry carries its own school's role, and a null role leaves out the `role` key. Same output as the ODS files. |
+| Fixture | `tests/dms-parity-fixture.js` | Staff `FX-STA-6`: associated with three schools, with a teacher and an unmapped assignment at one, counselor at another, and superintendent at the LEA. Users 19 → 22. `FX-STA-1` at its second school is now `teacher` (its section there), `FX-STA-2` keeps only its mapped role. |
+| Node.js 24 | `.github/workflows/dms-e2e.yml`, `tests/compare-dms-database.sh`, `stack/dms/README.md` | Upstream #180 moved the service to Node.js 24; the branch's own workflow, scratch-container image and README follow. |
+| Bruno on DMS | `tests/bruno/run-bruno-dms.ps1`, `stack/dms/.env.dms.5.2.0*.example`, `tests/README.md` | Upstream's new `tests/scopes` request tokens holding one OneRoster scope each, which DMS can't issue (the token carries the claim-set name), so the runner leaves that folder out; `tests-dms` covers scopes on DMS. The runner uses Bruno's developer sandbox, which upstream's by-id and scope tests need, and the `.env.dms` examples set `RATE_LIMIT_MAX_REQUESTS=1000`, as upstream's test environments do. |
+
+None of the branch's workarounds became unnecessary: the own-volumes override and the
+`run-bruno-e2e.ps1` warning still apply on `175756a`.
+
+**Gates** (PostgreSQL, DS 5.2, DMS 8.1.0, Node.js 24.24, the branch's own image and views)
+
+| Gate | Result |
+| --- | --- |
+| `npm ci && npm test && npm run build` | 988 pass, 4 skipped (48 suites); build check passes (50 files). |
+| Database parity | `compare-dms-database.sh`: 0 row/type differences across 7 views; users 2,901 identical. |
+| Fixture | `compare-dms-fixture.sh`: 59/59 expectations on the ODS and on DMS; users 22 rows identical. Control: with the DMS `users` view from before this change deployed, 7 of the 22 users rows differ from the ODS (2 `role`, 2 `metadata`, 6 `roles`), on `FX-STA-1`, `-2`, `-3` and `-6`, and DMS meets 53/59. |
+| Bruno | Main collection without `tests/scopes`: 26 requests, 86/86. `tests-dms`: 14 requests, 20/20. |
+| API parity | `compare-api.js ods-vs-dms` (ODS side the branch's image): 270 requests, 13 differences, all known, 0 unexplained, no collection in a different order. |
+
+Not run: SQL Server and Data Standard 6.1. The changed files not executed here are
+`standard/5.2.0/artifacts/dms-mssql/core/users.sql`, `standard/6.1.0/artifacts/dms-mssql/core/users.sql`
+and `standard/6.1.0/artifacts/dms-pgsql/core/users.sql`. Their edits match the DS 5.2 PostgreSQL
+file's apart from layout and comments. The saved PostgreSQL snapshot and recording that the SQL Server
+comparisons use predate the change; save new ones first.
+
+DMS 8.1.0's token endpoint caps a client at 15 tokens, as the ODS/API does ("Too many access tokens
+have been requested (limit is 15)"). Several Bruno runs in a row reach it.
