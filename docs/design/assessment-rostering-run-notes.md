@@ -560,3 +560,39 @@ The same edits as the 5.2 files; binding checks only, as for the ODS.
 | SQL Server | A scratch store from the 6.1 SQL Server DDL: `deploy-dms.js --db-type mssql` finds Ed-Fi 6.1.0, deploys the four assessment files and runs their refresh procedures without error (no rows). |
 | PostgreSQL | A scratch store from the 6.1 PostgreSQL DDL in a throwaway container: `deploy-dms.js` deploys the four views. |
 | Not run | A Data Standard 6.1 DMS store with data, parity, the API and Bruno. |
+
+## Update to upstream `175756a` (2026-12-09)
+
+The branch was replayed onto the DMS port after that branch moved to upstream `main` at `175756a`.
+Two commits conflicted:
+
+- The fixture commit, on `EXPECTED_COUNTS.users`: the port's new multi-school staff member and this
+  branch's extra students together give 25 (11 student rows, 10 staff rows, 4 contacts).
+- The demographics wrapper fix. Upstream #181 fixed the same bug in
+  `oneRosterController.js`, so the controller is upstream's (with `getWrapper` exported for the
+  test). The commit keeps only its test, which checks every single-record route's wrapper, the three
+  assessment routes included, against the OpenAPI document.
+
+Files that both sides changed and that merged on their own were checked by hand:
+`stack/setup-oneroster-data.psm1`, `compose-multi-tenant-env.yml`, `tests/bruno/README.md` and
+`.gitignore`. One new commit: `run-bruno-ods.ps1` runs Bruno in its developer sandbox, which
+upstream's by-id and scope tests need.
+
+Upstream's suites also need more than the service's default 100 requests a minute; its E2E
+environments set `RATE_LIMIT_MAX_REQUESTS=1000`. The service containers for these runs used the same.
+
+### Gates: ODS/API and DMS 8.1.0, PostgreSQL, Data Standard 5.2
+
+| Gate | ODS/API | DMS |
+| --- | --- | --- |
+| `npm ci && npm test && npm run build` (Node.js 24.24) | 1,235 pass, 4 skipped (55 suites); build check passes (53 files). The 13 above the earlier 1,222 are upstream's. | - |
+| Bruno, main collection | Flag off: 29 requests, 125/125 (an image built from upstream `175756a`: the same) | Without `tests/scopes`: 26 requests, 86/86; `tests-dms` 14 requests, 20/20 |
+| Bruno, `tests-assessment` | 36 requests, 66/66 | 36 requests, 66/66 |
+| Response comparison with upstream | Flag off, against an image built from `175756a`, the same ODS: 254 request pairs byte-identical (three callers, the 12 rostering collections paged in full, three single records and an unknown id each, filter, field selection, sort, bad parameters, each scope, no or bad token, discovery, Swagger, docs, health; 34,080 collection items). Control with the flag on: 11 differences, all of them the assessment paths, discovery and the OpenAPI document. | - |
+| Database parity | `compare-dms-database.sh`: 0 row/type differences across 11 views | |
+| Fixture | `compare-dms-fixture.sh`: 90/90 expectations on each platform; users 25 rows identical | |
+| Auth matrix | 9 callers, 341/341 | 9 callers, 341/341 |
+| API parity | `compare-api.js ods-vs-dms --assessment-rostering` (ODS side the flag-on container): 304 requests, 13 differences, all known, 0 unexplained, no collection in a different order | |
+
+Not run: SQL Server and Data Standard 6.1. This update changes no SQL on this branch; the DMS port
+lists the `users` files it changed that weren't run.
