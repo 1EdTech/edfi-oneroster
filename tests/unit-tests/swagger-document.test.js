@@ -71,6 +71,21 @@ describe('loadSwaggerDocument', () => {
     }
   });
 
+  test('a single record is wrapped in the property the document describes', async () => {
+    const { paths } = loadSwaggerDocument(TOKEN_URL, { assessmentRostering: true });
+    const { getWrapper } = await import('../../src/controllers/unified/oneRosterController.js');
+    // Routes served from another route's view
+    const views = { terms: 'academicsessions', gradingperiods: 'academicsessions', schools: 'orgs', students: 'users', teachers: 'users' };
+    const singleRecordPaths = Object.keys(paths).filter(path => /\/v1p\d\/[A-Za-z]+\/\{id\}$/.test(path));
+
+    expect(singleRecordPaths).toHaveLength(15);
+    for (const path of singleRecordPaths) {
+      const route = path.split('/').at(-2).toLowerCase();
+      const documented = Object.keys(paths[path].get.responses['200'].content['application/json'].schema.properties);
+      expect([path, documented]).toEqual([path, [getWrapper(views[route] ?? route)]]);
+    }
+  });
+
   test('an offering has one start date and one end date, and no list of windows', () => {
     const { properties } = loadSwaggerDocument(TOKEN_URL, { assessmentRostering: true }).components.schemas.assessmentOffering;
 

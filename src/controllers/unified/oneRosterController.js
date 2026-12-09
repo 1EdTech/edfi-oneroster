@@ -311,7 +311,7 @@ async function doOneRosterEndpointOne(req, res, endpoint, config, extraWhere = n
 /**
  * Get OneRoster response wrapper name for single records
  */
-function getWrapper(word) {
+export function getWrapper(word) {
     if (word=='academicsessions') return 'academicSession';
     if (word=='classes') return 'class';
     // The spec keeps the single-record key plural for demographics (SingleDemographicsDType).
