@@ -16,8 +16,11 @@
     tests/bruno/create-assessment-clients.py. Credentials are passed to Bruno through the process
     environment and never printed. Unlike run-bruno-e2e.ps1, it doesn't start or stop the stack.
 
-    The service allows 100 requests a minute per client, and the ODS/API caps active tokens per
-    client: wait a minute between full runs.
+    Bruno runs in its developer sandbox, as the collection's request helper needs it to read the
+    status and body of a non-2xx response. The main collection makes more than 100 requests a
+    minute, so start the service with RATE_LIMIT_MAX_REQUESTS=1000 in the stack's env file, as the
+    E2E environments (environments/*.env) do; the default is 100. The ODS/API also caps active
+    tokens per client: wait a minute between full runs.
 
 .EXAMPLE
     pwsh ./tests/bruno/run-bruno-ods.ps1 -EnvFile stack/pgsql/.env.5.2.0
@@ -88,7 +91,7 @@ try {
     foreach ($folder in $Folders) {
         $environment = $environments[$folder]
         if (-not $environment) { throw "No ODS environment for folder '$folder' (expected tests or tests-assessment)." }
-        $brunoArgs = @("-y", "-p", "@usebruno/cli@$BrunoVersion", "bru", "run", $folder, "-r", "--env-file", $environment)
+        $brunoArgs = @("-y", "-p", "@usebruno/cli@$BrunoVersion", "bru", "run", $folder, "-r", "--sandbox", "developer", "--env-file", $environment)
         if ($OneRosterUrl) { $brunoArgs += @("--env-var", "oneRosterUrl=$OneRosterUrl") }
         Write-Host "Running Bruno folder '$folder' with $environment" -ForegroundColor Cyan
         & npx @brunoArgs
