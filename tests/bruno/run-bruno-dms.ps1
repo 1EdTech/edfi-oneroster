@@ -13,7 +13,16 @@
     collection (tests) and the DMS-only checks (tests-dms) with environments/dms.bru. Credentials
     are passed to Bruno through the process environment and never printed.
 
-    The service allows 100 requests a minute per client: wait a minute between full runs.
+    The main collection runs without tests/scopes. Those tests ask the token endpoint for a token
+    holding one OneRoster scope; DMS issues the client's claim-set name as the scope instead, and
+    ONEROSTER_CLAIMSET_SCOPES maps it. tests-dms covers scopes on DMS (an unmapped claim set, the
+    roster-core client on /demographics).
+
+    Bruno runs in its developer sandbox, as the collection's request helper needs it to read the
+    status and body of a non-2xx response.
+
+    The two folders make more than 100 requests between them, so the service needs the
+    RATE_LIMIT_MAX_REQUESTS=1000 that the .env.dms examples set (the default is 100 a minute).
 
 .EXAMPLE
     pwsh ./tests/bruno/run-bruno-dms.ps1
@@ -60,8 +69,15 @@ $failed = @()
 Push-Location $PSScriptRoot
 try {
     foreach ($folder in $Folders) {
-        Write-Host "Running Bruno folder '$folder' against $env:DMS_ONEROSTER_URL" -ForegroundColor Cyan
-        & npx -y -p "@usebruno/cli@$BrunoVersion" bru run $folder -r --env-file environments/dms.bru
+        # tests/oauth first: it gets the tokens the other folders use
+        $paths = @($folder)
+        if ($folder -eq "tests") {
+            $paths = @("tests/oauth") + @(Get-ChildItem -Path "tests" -Directory |
+                Where-Object { $_.Name -notin @("oauth", "scopes") } |
+                Sort-Object Name | ForEach-Object { "tests/$($_.Name)" })
+        }
+        Write-Host "Running Bruno $($paths -join ', ') against $env:DMS_ONEROSTER_URL" -ForegroundColor Cyan
+        & npx -y -p "@usebruno/cli@$BrunoVersion" bru run @paths -r --sandbox developer --env-file environments/dms.bru
         if ($LASTEXITCODE -ne 0) { $failed += $folder }
     }
 }

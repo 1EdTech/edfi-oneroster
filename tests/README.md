@@ -261,8 +261,9 @@ These need the local DMS stack from [stack/dms/README.md](../stack/dms/README.md
 with `stack/dms/.env.dms-clients` written by `stack/setup-dms-clients.ps1`. The
 parity checks also need the ODS/API stack (`stack/start-services.ps1`, PostgreSQL,
 DS 5.2) running with the same Grand Bend data. Run them from the repository root
-after `npm ci`. The service allows 100 requests a minute per client, so leave a
-minute between runs.
+after `npm ci`. The `.env.dms` examples raise the service's rate limit to 1,000
+requests a minute, as the ODS test environments do; at the default of 100 the
+Bruno suites are throttled partway through.
 
 ### Bruno
 
@@ -273,9 +274,11 @@ pwsh ./tests/bruno/run-bruno-dms.ps1
 This runs the main collection (`tests`) and the DMS-only checks (`tests-dms`:
 no token, malformed token, tampered signature, unmapped claim set, roster-core
 client on `/demographics`, School client outside its ed-org) with
-`environments/dms.bru`. Credentials go to Bruno through the environment and are
-never printed. Expected on Grand Bend: 54 requests, 199/199 tests, and 14
-requests, 20/20.
+`environments/dms.bru`, in Bruno's developer sandbox. Credentials go to Bruno
+through the environment and are never printed. The main collection runs without
+`tests/scopes`, whose tokens hold one OneRoster scope each: DMS issues the
+claim-set name as the scope, so `tests-dms` covers scopes there. Expected on
+Grand Bend: 26 requests, 86/86 tests, and 14 requests, 20/20.
 
 ### API parity with the ODS/API (`ods-vs-dms`)
 
