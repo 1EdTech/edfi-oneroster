@@ -260,14 +260,18 @@ formatted_users_student as (
         on student.studentDocumentId = student_email.studentDocumentId
 ),
 teaching_staff as (
-    select distinct "Staff_DocumentId" as staffDocumentId
+    select distinct "Staff_DocumentId" as staffDocumentId, "Section_SchoolId" as schoolid
     from edfi."StaffSectionAssociation"
 ),
 staff_school_with_classification as (
     select
         staff_school.*,
         coalesce(mappedschoolstaffclassificationdescriptor."MappedValue",
-                 mappedleastaffclassificationdescriptor."MappedValue") as staff_classification
+                 mappedleastaffclassificationdescriptor."MappedValue") as staff_classification,
+        -- the school- and LEA-level mappings, kept apart so staff_school_role can prefer any
+        -- mapped school assignment over the LEA one (staff_classification merges them per row)
+        mappedschoolstaffclassificationdescriptor."MappedValue" as school_classification,
+        mappedleastaffclassificationdescriptor."MappedValue" as lea_classification
     from staff_school
         join school
             on staff_school.schoolid=school.schoolid
@@ -291,6 +295,10 @@ staff_school_with_classification as (
                 and mappedleastaffclassificationdescriptor."MappedNamespace"='uri://1edtech.org/oneroster12/StaffClassificationDescriptor'
     where school.schoolid is not null
 ),
+-- The staff member's overall role (one per staff): the last fallback for a school that
+-- resolves no role of its own (staff_school_role). Ranks the staff member's classifications
+-- across all their schools, counting an unmapped (null) one as 'teacher' when they teach any
+-- section; if several, the lowest-sorting wins (prefers admin over teacher).
 staff_role as (
     select x.*
     from (
@@ -301,11 +309,46 @@ staff_role as (
             -- not by the coalesced output alias
             row_number() over(partition by staff_school.staffDocumentId order by staff_classification) as seq
         from staff_school_with_classification as staff_school
-        left join teaching_staff
-            on staff_school.staffDocumentId = teaching_staff.staffDocumentId
-        where (staff_school.staff_classification is not null or teaching_staff.staffDocumentId is not null)
+        -- either has a staff_classification, or teaches a section (at any school)
+        where staff_school.staff_classification is not null
+            or exists (select 1 from teaching_staff where teaching_staff.staffDocumentId = staff_school.staffDocumentId)
     ) x
     where seq = 1
+),
+-- One role per (staff, school), so a staff member classified differently at two schools
+-- carries each school's own role on that school's user row and roles entry. Resolved per
+-- school as:
+--   1. the school's mapped classification from its school-level assignments; several
+--      resolve to the alphabetically lowest (MIN), and MIN ignores NULLs, so an
+--      unmapped assignment never displaces a mapped one;
+--   2. else the mapped classification of the assignment to the school's LEA. Resolved apart
+--      from step 1 so an LEA role (e.g. districtAdministrator) never outranks a mapped school
+--      role just because it sorts lower;
+--   3. else 'teacher' when the staff member teaches a section at that school;
+--   4. else the staff member's overall role (staff_role), so a school with no classification
+--      of its own keeps the role it had before roles were per school.
+staff_school_role as (
+    select
+        per_school.staffDocumentId,
+        per_school.schoolid,
+        coalesce(per_school.school_role, staff_role.staff_classification) as staff_classification
+    from (
+        select
+            ssc.staffDocumentId,
+            ssc.schoolid,
+            coalesce(
+                min(ssc.school_classification),
+                min(ssc.lea_classification),
+                case when max(teaching_staff.staffDocumentId) is not null then 'teacher' end
+            ) as school_role
+        from staff_school_with_classification ssc
+            left join teaching_staff
+                on ssc.staffDocumentId = teaching_staff.staffDocumentId
+                and ssc.schoolid = teaching_staff.schoolid
+        group by ssc.staffDocumentId, ssc.schoolid
+    ) per_school
+        left join staff_role
+            on per_school.staffDocumentId = staff_role.staffDocumentId
 ),
 staff_ids as (
     select
@@ -324,11 +367,14 @@ staff_ids as (
 ),
 staff_orgs as (
     select
-        staffDocumentId,
-        schoolid,
-        staff_classification,
-        staffSchoolAssociationDocumentId
-    from staff_school_with_classification
+        ssc.staffDocumentId,
+        ssc.schoolid,
+        ssr.staff_classification,
+        ssc.staffSchoolAssociationDocumentId
+    from staff_school_with_classification ssc
+        join staff_school_role ssr
+            on ssc.staffDocumentId = ssr.staffDocumentId
+            and ssc.schoolid = ssr.schoolid
 ),
 staff_primary_org as (
     select staffDocumentId, schoolid
@@ -350,7 +396,8 @@ staff_orgs_agg as (
     select
         so.staffDocumentId,
         json_agg(
-            json_build_object(
+            -- json_strip_nulls omits a null "role" key, as SQL Server does
+            json_strip_nulls(json_build_object(
                 'roleType', case when spo.schoolid is not null and so.schoolid = spo.schoolid then 'primary' else 'secondary' end,
                 'role', so.staff_classification,
                 'org', json_build_object(
@@ -358,7 +405,7 @@ staff_orgs_agg as (
                     'sourcedId', md5(so.schoolid::text),
                     'type', 'org'
                 )
-            )
+            ))
         ) AS "roles"
     -- dedup to one row per (staff, school, classification): multiple associations to
     -- the same school must not duplicate that org in the roles array.
@@ -454,7 +501,7 @@ formatted_users_staff as (
         null::text as "preferredMiddleName",
         staff.preferredlastsurname as "preferredLastName",
         null::text as "pronouns",
-        staff_role.staff_classification as "role",
+        staff_school_role.staff_classification as "role",
         staff_orgs_agg.roles AS "roles",
         null::text as "userProfiles",
         staff.staffUniqueId as "identifier",
@@ -472,21 +519,23 @@ formatted_users_staff as (
                 'naturalKey', json_build_object(
                     'staffUniqueId', staff.staffUniqueId
                 ),
-                'staffClassification', staff_role.staff_classification,
+                'staffClassification', staff_school_role.staff_classification,
                 'educationOrganizationId', so.schoolid
             )
         ) AS metadata
     from staff
         left join staff_ids
             on staff.staffDocumentId = staff_ids.staffDocumentId
-        left join staff_role
-            on staff.staffDocumentId = staff_role.staffDocumentId
         left join staff_orgs_agg
             on staff.staffDocumentId = staff_orgs_agg.staffDocumentId
         left join choose_email
             on staff.staffDocumentId = choose_email.staffDocumentId
         left join (select distinct staffDocumentId, schoolid from staff_orgs) so
             on staff.staffDocumentId = so.staffDocumentId
+        -- the role of this row's own school (null for a staff member with no school)
+        left join staff_school_role
+            on staff.staffDocumentId = staff_school_role.staffDocumentId
+            and so.schoolid = staff_school_role.schoolid
 ),
 -- dedup to one row per (contact, school) first, so a contact linked to a student with
 -- multiple enrollments (or to two students at the same school) does not fan out or

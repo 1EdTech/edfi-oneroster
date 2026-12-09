@@ -233,19 +233,24 @@ BEGIN
 
         -- ---- Staff ----------------------------------------------------------
 
-        SELECT DISTINCT [Staff_DocumentId] AS staffDocumentId
+        -- Staff that teach at least one section, per school
+        SELECT DISTINCT [Staff_DocumentId] AS staffDocumentId, [Section_SchoolId] AS schoolId
         INTO #teaching_staff
         FROM edfi.[StaffSectionAssociation];
-        CREATE CLUSTERED INDEX IX_tmp_teaching_staff ON #teaching_staff (staffDocumentId);
+        CREATE CLUSTERED INDEX IX_tmp_teaching_staff ON #teaching_staff (staffDocumentId, schoolId);
 
         -- Classification per staff school association: the school-level assignment's mapped value,
         -- else the LEA-level one. More than one row per association when a staff member has several
         -- assignments (or a classification several mappings), as on PostgreSQL.
+        -- school_classification and lea_classification keep the two mappings apart so
+        -- #staff_school_role can prefer any mapped school assignment over the LEA one.
         SELECT
             ssa.[DocumentId] AS staffSchoolAssociationDocumentId,
             ssa.[Staff_DocumentId] AS staffDocumentId,
             sch.[SchoolId] AS schoolId,
-            COALESCE(mappedschool.[MappedValue], mappedlea.[MappedValue]) AS staff_classification
+            COALESCE(mappedschool.[MappedValue], mappedlea.[MappedValue]) AS staff_classification,
+            mappedschool.[MappedValue] AS school_classification,
+            mappedlea.[MappedValue] AS lea_classification
         INTO #staff_orgs
         FROM edfi.[StaffSchoolAssociation] ssa
             JOIN edfi.[School] sch
@@ -270,9 +275,10 @@ BEGIN
                 AND mappedlea.[MappedNamespace] = 'uri://1edtech.org/oneroster12/StaffClassificationDescriptor';
         CREATE CLUSTERED INDEX IX_tmp_staff_orgs ON #staff_orgs (staffDocumentId, schoolId);
 
-        -- One role per staff member who has a classification or teaches a section. The window
-        -- orders by the unmapped value with NULLS LAST, as PostgreSQL's ASC does; a staff member
-        -- with no mapped classification is a teacher.
+        -- The staff member's overall role (one per staff member who has a classification or
+        -- teaches a section at any school): the last fallback for a school that resolves no role
+        -- of its own below. The window orders by the unmapped value with NULLS LAST, as
+        -- PostgreSQL's ASC does; a staff member with no mapped classification is a teacher.
         SELECT staffDocumentId, staff_classification
         INTO #staff_role
         FROM (
@@ -284,12 +290,46 @@ BEGIN
                     ORDER BY CASE WHEN so.staff_classification IS NULL THEN 1 ELSE 0 END, so.staff_classification
                 ) AS seq
             FROM #staff_orgs so
-                LEFT JOIN #teaching_staff ts
-                    ON so.staffDocumentId = ts.staffDocumentId
-            WHERE so.staff_classification IS NOT NULL OR ts.staffDocumentId IS NOT NULL
+            WHERE so.staff_classification IS NOT NULL
+                OR EXISTS (SELECT 1 FROM #teaching_staff ts WHERE ts.staffDocumentId = so.staffDocumentId)
         ) x
         WHERE seq = 1;
         CREATE CLUSTERED INDEX IX_tmp_staff_role ON #staff_role (staffDocumentId);
+
+        -- One role per (staff, school), so a staff member classified differently at two
+        -- schools carries each school's own role on that school's user row and roles entry.
+        -- Resolved per school as:
+        --   1. the school's mapped classification from its school-level assignments; several
+        --      resolve to the alphabetically lowest (MIN), and MIN ignores NULLs, so an
+        --      unmapped assignment never displaces a mapped one;
+        --   2. else the mapped classification of the assignment to the school's LEA. Resolved
+        --      apart from step 1 so an LEA role (e.g. districtAdministrator) never outranks a
+        --      mapped school role just because it sorts lower;
+        --   3. else 'teacher' when the staff member teaches a section at that school;
+        --   4. else the staff member's overall role (#staff_role), so a school with no
+        --      classification of its own keeps the role it had before roles were per school.
+        SELECT
+            per_school.staffDocumentId,
+            per_school.schoolId,
+            COALESCE(per_school.school_role, sr.staff_classification) AS staff_classification
+        INTO #staff_school_role
+        FROM (
+            SELECT
+                so.staffDocumentId,
+                so.schoolId,
+                COALESCE(
+                    MIN(so.school_classification),
+                    MIN(so.lea_classification),
+                    CASE WHEN MAX(ts.staffDocumentId) IS NOT NULL THEN 'teacher' END
+                ) AS school_role
+            FROM #staff_orgs so
+                LEFT JOIN #teaching_staff ts
+                    ON so.staffDocumentId = ts.staffDocumentId
+                    AND so.schoolId = ts.schoolId
+            GROUP BY so.staffDocumentId, so.schoolId
+        ) per_school
+            LEFT JOIN #staff_role sr ON per_school.staffDocumentId = sr.staffDocumentId;
+        CREATE CLUSTERED INDEX IX_tmp_staff_school_role ON #staff_school_role (staffDocumentId, schoolId);
 
         -- Staff identification codes per (staff, ed org): StaffIdentificationCode is keyed by
         -- education organization in DS 6.1, so the same identifier can be recorded at several
@@ -351,17 +391,16 @@ BEGIN
         WHERE seq = 1;
         CREATE CLUSTERED INDEX IX_tmp_staff_primary_org ON #staff_primary_org (staffDocumentId);
 
-        -- roles: one entry per (staff, school), preferring a mapped classification over an unmapped
-        -- (null) one, so several assignments to the same school neither duplicate the org nor emit
-        -- "role":null when a mapped one exists.
+        -- roles: one entry per (staff, school), carrying that school's own role (#staff_school_role).
+        -- A null role omits the "role" key, as PostgreSQL's json_strip_nulls does.
         SELECT
             sod.staffDocumentId,
             '[' + STRING_AGG(
                 CAST(
                     '{"roleType":"' +
                     CASE WHEN spo.schoolId IS NOT NULL AND sod.schoolId = spo.schoolId
-                         THEN 'primary' ELSE 'secondary' END +
-                    '","role":' + ISNULL('"' + STRING_ESCAPE(sod.staff_classification, 'json') + '"', 'null') +
+                         THEN 'primary' ELSE 'secondary' END + '"' +
+                    ISNULL(',"role":"' + STRING_ESCAPE(sod.staff_classification, 'json') + '"', '') +
                     ',"org":{"href":"/orgs/' + sod.orgSourcedId +
                     '","sourcedId":"' + sod.orgSourcedId + '","type":"org"}}'
                 AS NVARCHAR(MAX)),
@@ -383,7 +422,7 @@ BEGIN
                         PARTITION BY staffDocumentId, schoolId
                         ORDER BY CASE WHEN staff_classification IS NULL THEN 1 ELSE 0 END, staff_classification
                     ) AS seq
-                FROM #staff_orgs
+                FROM #staff_school_role
             ) ranked
             WHERE seq = 1
         ) sod
@@ -616,14 +655,16 @@ BEGIN
         FROM edfi.[Staff] st
             LEFT JOIN #staff_school sso
                 ON st.[DocumentId] = sso.staffDocumentId
+            -- the role of this row's own school (NULL for a staff member with no school)
+            LEFT JOIN #staff_school_role sr
+                ON st.[DocumentId] = sr.staffDocumentId
+                AND sso.schoolId = sr.schoolId
             LEFT JOIN #staff_ids sti
                 ON st.[DocumentId] = sti.staffDocumentId
                 AND sti.educationOrganizationId = sso.schoolId
             LEFT JOIN #staff_ids sti_any
                 ON st.[DocumentId] = sti_any.staffDocumentId
                 AND sti_any.educationOrganizationId IS NULL
-            LEFT JOIN #staff_role sr
-                ON st.[DocumentId] = sr.staffDocumentId
             LEFT JOIN #staff_orgs_agg stoa
                 ON st.[DocumentId] = stoa.staffDocumentId
             LEFT JOIN #staff_email ste

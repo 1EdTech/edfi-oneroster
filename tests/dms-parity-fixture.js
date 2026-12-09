@@ -72,6 +72,7 @@ const D = {
   principal: descriptor('StaffClassificationDescriptor', 'Principal'),
   teacher: descriptor('StaffClassificationDescriptor', 'Teacher'),
   counselor: descriptor('StaffClassificationDescriptor', 'Counselor'),
+  superintendent: descriptor('StaffClassificationDescriptor', 'Superintendent'),
   unmappedClassification: descriptor('StaffClassificationDescriptor', 'Teacher', UNMAPPED),
   teacherOfRecord: descriptor('ClassroomPositionDescriptor', 'Teacher of Record'),
   substitute: descriptor('ClassroomPositionDescriptor', 'Substitute Teacher'),
@@ -211,7 +212,8 @@ export const FIXTURE = {
     { uniqueId: 'FX-STA-2', firstName: 'Una', lastName: 'Underwood', preferredFirstName: 'Uno', emails: [{ type: D.homeEmail, address: 'una.home@example.com' }] },
     { uniqueId: 'FX-STA-3', firstName: 'Vic', lastName: 'Vance', emails: [{ type: D.workEmail, address: 'vic at example', doNotPublish: null }] },
     { uniqueId: 'FX-STA-4', firstName: 'Wes', lastName: 'West' },
-    { uniqueId: 'FX-STA-5', firstName: 'Xia', lastName: 'Xu' }
+    { uniqueId: 'FX-STA-5', firstName: 'Xia', lastName: 'Xu' },
+    { uniqueId: 'FX-STA-6', firstName: 'Yan', lastName: 'Young' }
   ],
   // In creation order: a staff member's latest school is primary.
   staffSchoolAssociations: [
@@ -220,7 +222,11 @@ export const FIXTURE = {
     { staff: 'FX-STA-2', school: HIGH },
     { staff: 'FX-STA-3', school: MIDDLE },
     { staff: 'FX-STA-3', school: HIGH },
-    { staff: 'FX-STA-5', school: LAB }
+    { staff: 'FX-STA-5', school: LAB },
+    // FX-STA-6: a role per school (below); LAB, the latest, is primary
+    { staff: 'FX-STA-6', school: HIGH },
+    { staff: 'FX-STA-6', school: MIDDLE },
+    { staff: 'FX-STA-6', school: LAB }
   ],
   staffAssignments: [
     // a school-level classification wins over the LEA-level one at that school only
@@ -228,7 +234,14 @@ export const FIXTURE = {
     { staff: 'FX-STA-1', org: LEA, classification: D.teacher, begin: '2025-07-01' },
     { staff: 'FX-STA-2', org: HIGH, classification: D.unmappedClassification, begin: '2025-07-01' },
     { staff: 'FX-STA-4', org: LEA, classification: D.counselor, begin: '2025-07-01' },
-    { staff: 'FX-STA-5', org: LAB, classification: D.counselor, begin: '2025-07-01' }
+    { staff: 'FX-STA-5', org: LAB, classification: D.counselor, begin: '2025-07-01' },
+    // FX-STA-6, each school its own role: HIGH teacher (the mapped one of two assignments, and not the
+    // LEA's districtAdministrator, which sorts lower), MIDDLE counselor, LAB (no assignment, no section,
+    // no LEA) the staff member's overall role, counselor
+    { staff: 'FX-STA-6', org: HIGH, classification: D.teacher, begin: '2025-07-01' },
+    { staff: 'FX-STA-6', org: HIGH, classification: D.unmappedClassification, begin: '2025-07-01' },
+    { staff: 'FX-STA-6', org: MIDDLE, classification: D.counselor, begin: '2025-07-01' },
+    { staff: 'FX-STA-6', org: LEA, classification: D.superintendent, begin: '2025-07-01' }
   ],
   staffContacts: [
     { staff: 'FX-STA-2', org: HIGH, title: 'Work', address: 'una.work@example.com' },
@@ -695,7 +708,9 @@ const termId = (school, year, name) => md5(`${school}-${year}-${name}`);
 const courseRef = (org, code) => ({ href: `/courses/${md5(`${org}-${code}`)}`, sourcedId: md5(`${org}-${code}`), type: 'course' });
 const classId = (code, school, year, section, session) => md5([code.toLowerCase(), school, year, section.toLowerCase(), session.toLowerCase()].join('-'));
 const userRef = key => ({ href: `/users/${md5(key)}`, sourcedId: md5(key), type: 'user' });
-const role = (roleType, roleName, school) => ({ roleType, role: roleName, org: orgRef(school) });
+// A null role leaves the key out, as both platforms write it.
+const role = (roleType, roleName, school) =>
+  (roleName === null ? { roleType, org: orgRef(school) } : { roleType, role: roleName, org: orgRef(school) });
 const userId = (type, identifier) => ({ type, identifier });
 const at = iso => new Date(iso);
 
@@ -714,7 +729,7 @@ export const EXPECTED_COUNTS = {
   academicsessions: 8, // 3 school years (LEA 2025 and 2026, no-LEA 2026) and 5 mapped terms
   courses: 5,
   classes: 5,
-  users: 19, // 8 student rows (one per school), 7 staff rows, 4 contacts
+  users: 22, // 8 student rows (one per school), 10 staff rows, 4 contacts
   enrollments: 9,
   demographics: 8
 };
@@ -797,8 +812,9 @@ export const EXPECTATIONS = [
     },
     unordered: ['roles']
   },
-  { view: 'users', key: `STA-FX-STA-1-${MIDDLE}`, values: { role: 'principal', educationOrganizationId: String(MIDDLE) } },
-  { view: 'users', key: `STA-FX-STA-2-${HIGH}`, values: { role: 'teacher', email: 'una.work@example.com', preferredFirstName: 'Uno', roles: [role('primary', null, HIGH)] } },
+  // each school row carries that school's role: MIDDLE has no school assignment, so the LEA's
+  { view: 'users', key: `STA-FX-STA-1-${MIDDLE}`, values: { role: 'teacher', educationOrganizationId: String(MIDDLE) } },
+  { view: 'users', key: `STA-FX-STA-2-${HIGH}`, values: { role: 'teacher', email: 'una.work@example.com', preferredFirstName: 'Uno', roles: [role('primary', 'teacher', HIGH)] } },
   {
     view: 'users', key: `STA-FX-STA-3-${HIGH}`,
     values: { role: null, email: 'vic at example', username: 'vic at example', roles: [role('primary', null, HIGH), role('secondary', null, MIDDLE)] },
@@ -806,6 +822,17 @@ export const EXPECTATIONS = [
   },
   { view: 'users', key: 'STA-FX-STA-4', values: { role: null, roles: null, educationOrganizationId: null, email: 'wes@example.com' } },
   { view: 'users', key: `STA-FX-STA-5-${LAB}`, values: { role: 'counselor', roles: [role('primary', 'counselor', LAB)] } },
+  {
+    view: 'users', key: `STA-FX-STA-6-${HIGH}`,
+    values: {
+      role: 'teacher', educationOrganizationId: String(HIGH),
+      roles: [role('secondary', 'teacher', HIGH), role('secondary', 'counselor', MIDDLE), role('primary', 'counselor', LAB)],
+      metadata: { edfi: { resource: 'staffs', naturalKey: { staffUniqueId: 'FX-STA-6' }, staffClassification: 'teacher', educationOrganizationId: HIGH } }
+    },
+    unordered: ['roles']
+  },
+  { view: 'users', key: `STA-FX-STA-6-${MIDDLE}`, values: { role: 'counselor', educationOrganizationId: String(MIDDLE) } },
+  { view: 'users', key: `STA-FX-STA-6-${LAB}`, values: { role: 'counselor', educationOrganizationId: String(LAB) } },
   {
     view: 'users', key: `PAR-FX-CON-1-${HIGH}`,
     values: { role: 'parent', email: 'kim@example.com', educationOrganizationId: String(HIGH), roles: [role('primary', 'parent', HIGH), role('primary', 'parent', MIDDLE)] },

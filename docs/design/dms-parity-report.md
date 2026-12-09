@@ -115,8 +115,8 @@ sequence moved and no fixture rows remained, on either database. A run takes abo
 | Student at two schools | Primary by latest entry; primary flag beats a later entry; same entry date (lower `schoolId` primary, higher grade code wins); re-enrolment at one school (one row, one role, latest grade) |
 | Student e-mail | Suppressed preferred address falls through to the next; only address suppressed (empty `username`); `Home/Personal` preferred over `Other`; address from an SEOA at a school the student isn't enrolled at |
 | Student ids | School-level codes reach that school's row only, ordered by system; LEA-level codes never reach `userIds` |
-| Staff at two schools | Latest association primary; school-level classification wins at its school and LEA-level elsewhere; role takes the lowest mapped value |
-| Unmapped staff classification | Teaching staff → `teacher`, roles carry a null role; not teaching → null role |
+| Staff at two or more schools | Latest association primary; each school row and `roles` entry carries that school's own role (upstream #167): the school-level classification at its school, else the LEA-level one; a mapped school assignment beats an unmapped one at the same school and an LEA role that sorts lower; a school with no classification and no section falls back to the staff member's overall role |
+| Unmapped staff classification | Teaching at that school → `teacher`; not teaching anywhere → null role, and the `roles` entry has no `role` key |
 | Staff e-mail | Suppressed `Work` falls through; `Work` from a staff contact association preferred; invalid address still used; ed-org contact only |
 | Contacts | Two students at two schools (tie on latest entry → lower `schoolId`); first primary, publishable address by address; null indicators exclude an address; no students; a student with no school |
 | Enrollments | Teacher of Record (`true`), Substitute Teacher (`false`), unmapped position (`false`), end dates, mixed-case keys |
