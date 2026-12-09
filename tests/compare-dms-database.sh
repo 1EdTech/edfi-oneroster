@@ -16,7 +16,7 @@ set -euo pipefail
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 NAME="oneroster-dms-compare-$$"
-IMAGE="${COMPARE_IMAGE:-node:22-alpine}"
+IMAGE="${COMPARE_IMAGE:-node:24-alpine}"
 OUT_DIR="${OUT_DIR:-$REPO/tests/.dms-compare}"
 mkdir -p "$OUT_DIR"
 

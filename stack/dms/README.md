@@ -18,7 +18,7 @@ these scripts don't set them up. PostgreSQL, DS 5.2 and a single tenant are the 
   `dms-pre-8.1.0-beta2.3`, which works the same with these scripts.
 - What the DMS bootstrap needs, which is the .NET 10 SDK. With the Homebrew .NET install on
   macOS, export `DOTNET_ROOT=/opt/homebrew/opt/dotnet/libexec` first.
-- Node.js 22+ and `npm ci`, only to run the tests from the host.
+- Node.js 24.11 or later and `npm ci`, only to run the tests from the host.
 
 ## Start from nothing
 
